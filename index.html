@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>認知機能セルフチェック</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        .animate-fade-in { animation: fadeIn 0.5s ease-out; }
+        @keyframes bounceShort { 0%, 100% { transform: translateY(-5%); } 50% { transform: translateY(0); } }
+        .animate-bounce-short { animation: bounceShort 1s infinite; }
+        
+        /* 印刷用スタイル */
+        @media print {
+            body * { visibility: hidden; height: 0; overflow: hidden; }
+            #printable-content, #printable-content * { visibility: visible; height: auto; overflow: visible; }
+            #printable-content { position: absolute; left: 0; top: 0; width: 100%; margin: 0; padding: 20px; box-shadow: none; border: none; background: white; }
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .no-print { display: none !important; }
+            header { display: none !important; }
+        }
+    </style>
+</head>
+<body class="bg-orange-50 font-sans text-gray-900 selection:bg-orange-200 selection:text-orange-900 min-h-screen">
+    
+    <!-- Header -->
+    <header class="bg-white shadow-sm sticky top-0 z-10 print:hidden">
+        <div class="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
+            <div class="flex items-center space-x-2">
+                <i data-lucide="clipboard-list" class="w-6 h-6 text-orange-600"></i>
+                <span class="font-bold text-lg text-gray-800">認知機能チェックアプリ</span>
+            </div>
+            <div class="flex items-center space-x-4">
+                <div id="header-profile-name" class="text-sm text-gray-500 hidden sm:block"></div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content App Area -->
+    <main id="app" class="container mx-auto px-4 py-8"></main>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Firebase Initialization
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        let app, auth, db;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'cognitive-test-v1';
+
+        try {
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+        } catch (e) {
+            console.log("Firebase not configured properly, running in local mode.");
+        }
+
+        // --- Constants & Data ---
+        const MEMORY_SETS = [
+            ["桜（さくら）", "猫（ねこ）", "電車（でんしゃ）"],
+            ["梅（うめ）", "犬（いぬ）", "自動車（じどうしゃ）"],
+            ["バラ", "ライオン", "飛行機（ひこうき）"]
+        ];
+        const ALL_MEMORY_WORDS = MEMORY_SETS.flat();
+
+        const VISUAL_SETS = [
+            { target: '時計', question: 'この中で「時間を知るために使う道具」はどれですか？', options: [{ label: '鉛筆', icon: '✏️' }, { label: '時計', icon: '⌚️' }, { label: '鍵', icon: '🔑' }, { label: '眼鏡', icon: '👓' }] },
+            { target: '鉛筆', question: 'この中で「文字を書くために使う道具」はどれですか？', options: [{ label: '鉛筆', icon: '✏️' }, { label: '時計', icon: '⌚️' }, { label: '鍵', icon: '🔑' }, { label: '眼鏡', icon: '👓' }] },
+            { target: '鍵', question: 'この中で「戸締まりをするために使う道具」はどれですか？', options: [{ label: '鉛筆', icon: '✏️' }, { label: '時計', icon: '⌚️' }, { label: '鍵', icon: '🔑' }, { label: '眼鏡', icon: '👓' }] }
+        ];
+
+        const JUDGMENT_SETS = [
+            { question: '雪が降るのはどの季節ですか？', options: ['春', '夏', '秋', '冬'], correctAnswer: '冬' },
+            { question: 'セミが鳴くのはどの季節ですか？', options: ['春', '夏', '秋', '冬'], correctAnswer: '夏' },
+            { question: '桜が咲くのはどの季節ですか？', options: ['春', '夏', '秋', '冬'], correctAnswer: '春' }
+        ];
+
+        const SENTENCE_SETS = [
+            { correct: '私は・公園へ・行きました', options: ['私が・行きました・公園へ', '公園へ・私が・行きました', '行きました・公園へ・私が', '私は・公園へ・行きました'] },
+            { correct: '母が・リンゴを・買いました', options: ['母が・買いました・リンゴを', 'リンゴを・母が・買いました', '買いました・リンゴを・母が', '母が・リンゴを・買いました'] },
+            { correct: '鳥が・空を・飛びます', options: ['鳥が・飛びます・空を', '空を・鳥が・飛びます', '飛びます・空を・鳥が', '鳥が・空を・飛びます'] }
+        ];
+
+        const getPentagonsSVG = (variant, className = "w-40 h-24") => {
+            const strokeColor = "#000000";
+            const strokeWidth = "2.5";
+            const pathUp = "M35,0 L70,25 L55,70 L15,70 L0,25 Z";
+            const pathDown = "M35,70 L0,45 L15,0 L55,0 L70,45 Z";
+
+            if (variant === 'correct') return `<svg viewBox="0 0 130 80" class="${className}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linejoin="round"><g transform="translate(5, 5)"><path d="${pathUp}" /></g><g transform="translate(45, 5)"><path d="${pathDown}" /></g></svg>`;
+            if (variant === 'separate') return `<svg viewBox="0 0 160 80" class="${className}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linejoin="round"><g transform="translate(0, 5)"><path d="${pathUp}" /></g><g transform="translate(85, 5)"><path d="${pathDown}" /></g></svg>`;
+            if (variant === 'touching') return `<svg viewBox="0 0 150 80" class="${className}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linejoin="round"><g transform="translate(5, 5)"><path d="${pathUp}" /></g><g transform="translate(65, 5)"><path d="${pathDown}" /></g></svg>`;
+            if (variant === 'quad') return `<svg viewBox="0 0 130 80" class="${className}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linejoin="round"><path d="M40,5 L75,40 L40,75 L5,40 Z" transform="translate(5, 0)" /><g transform="translate(50, 5)"><path d="${pathDown}" /></g></svg>`;
+            return '';
+        };
+
+        const getRandomItem = (arr) => arr[Math.floor(Math.random() * arr.length)];
+        const shuffleArray = (array) => {
+            const newArr = [...array];
+            for (let i = newArr.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [newArr[i], newArr[j]] = [newArr[j], newArr[i]];
+            }
+            return newArr;
+        };
+
+        const getSeverity = (s) => {
+            if (s >= 28) return { level: '正常範囲', color: 'text-green-600', bg: 'bg-green-100', desc: '認知機能の明らかな低下は見られません。' };
+            if (s >= 24) return { level: '軽度認知障害(MCI)の疑い', color: 'text-yellow-600', bg: 'bg-yellow-100', desc: '年齢相応の物忘れ以上の低下が疑われます。定期的なチェックをお勧めします。' };
+            if (s >= 20) return { level: '軽度の認知機能障害の疑い', color: 'text-orange-600', bg: 'bg-orange-100', desc: '日常生活に少し支障が出始めている可能性があります。専門医への相談をご検討ください。' };
+            if (s >= 10) return { level: '中等度の認知機能障害の疑い', color: 'text-red-500', bg: 'bg-red-100', desc: '明らかな認知機能の低下が疑われます。早急に専門医へご相談ください。' };
+            return { level: '重度の認知機能障害の疑い', color: 'text-red-700', bg: 'bg-red-200', desc: '日常生活に大きな支障がある状態が疑われます。介護や医療のサポートが必要です。' };
+        };
+
+        const getQuestions = () => {
+            const selectedWords = getRandomItem(MEMORY_SETS);
+            const selectedVisual = getRandomItem(VISUAL_SETS);
+            const selectedJudgment = getRandomItem(JUDGMENT_SETS);
+            const selectedSentence = getRandomItem(SENTENCE_SETS);
+            const memoryOptions = shuffleArray([...ALL_MEMORY_WORDS]);
+            const figureOptions = shuffleArray([
+                { label: 'correct', isCorrect: true },
+                { label: 'separate', isCorrect: false },
+                { label: 'touching', isCorrect: false },
+                { label: 'quad', isCorrect: false }
+            ]);
+
+            return [
+                { id: 'orientation_year', type: 'select', category: '見当識（時）', question: '今年は西暦何年ですか？', guide: 'まずは今日の日付について教えてください。', options: (() => { const currentYear = new Date().getFullYear(); return [currentYear - 1, currentYear, currentYear + 1, currentYear + 2]; })(), correctAnswer: new Date().getFullYear(), points: 2 },
+                { id: 'orientation_month', type: 'select', category: '見当識（時）', question: '今は何月ですか？', guide: '今の月を選んでくださいね。', options: Array.from({ length: 12 }, (_, i) => i + 1), correctAnswer: new Date().getMonth() + 1, points: 2 },
+                { id: 'orientation_day_week', type: 'select', category: '見当識（時）', question: '今日は何曜日ですか？', guide: '今日の曜日を教えてください。', options: ['日曜日', '月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日'], correctAnswer: ['日曜日', '月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日'][new Date().getDay()], points: 1 },
+                { id: 'registration', type: 'info', category: '記銘（覚え書き）', question: '次の3つの言葉を覚えてください。後で質問します。', guide: 'これから3つの言葉を表示します。声に出して読んで、覚えてくださいね。', content: selectedWords, buttonText: '覚えました', points: 0 },
+                { id: 'immediate_recall', type: 'multi_select', category: '記銘（即時再生）', question: '今覚えた「3つの言葉」はどれですか？すべて選んでください。', guide: 'さっき覚えた言葉はどれでしたか？', options: memoryOptions, correctAnswers: selectedWords, points: 3 },
+                { id: 'calculation_1', type: 'keypad', category: '計算', question: '100 から 7 を引くといくつになりますか？', guide: '少し計算をしましょう。ゆっくりで大丈夫ですよ。', correctAnswer: 93, points: 2 },
+                { id: 'calculation_2', type: 'keypad', category: '計算', question: 'その答えから、さらに 7 を引くといくつになりますか？', guide: 'その数字から、もう一度 7 を引いてみてください。', correctAnswer: 86, points: 2 },
+                { id: 'calculation_3', type: 'keypad', category: '計算', question: 'そこから、さらに 7 を引くといくつになりますか？', guide: 'あと一回、7 を引いてみましょう。', correctAnswer: 79, points: 2 },
+                { id: 'reverse_digits_3', type: 'memory_sequence', category: '注意・逆唱（3桁）', question: '数字の逆唱', guide: '数字が順番に出ます。覚えて、反対から入力してください。', description: 'これから数字が順番に表示されます。\n数字を覚えて、表示が終わったら\n「逆の順番」で入力してください。', sequence: [6, 8, 2], correctAnswer: 286, points: 1 },
+                { id: 'reverse_digits_4', type: 'memory_sequence', category: '注意・逆唱（4桁）', question: '数字の逆唱', guide: '次は4つの数字です。同じように反対から教えてください。', description: '次は4つの数字です。\n同じように、表示が終わったら\n「逆の順番」で入力してください。', sequence: [3, 1, 8, 5], correctAnswer: 5813, points: 2 },
+                { id: 'recall_words', type: 'multi_select', category: '遅延再生', question: '最初の方で覚えてもらった「3つの言葉」はどれでしたか？もう一度選んでください。', guide: '最初の方で覚えた言葉、思い出せますか？', options: memoryOptions, correctAnswers: selectedWords, points: 6 },
+                { id: 'visual_recognition', type: 'visual_select', category: '物品呼称', question: selectedVisual.question, guide: '道具の名前についての質問です。', options: selectedVisual.options, correctAnswer: selectedVisual.target, points: 2 },
+                { id: 'logic_season', type: 'select', category: '判断力', question: selectedJudgment.question, guide: '季節についての質問です。', options: selectedJudgment.options, correctAnswer: selectedJudgment.correctAnswer, points: 1 },
+                { id: 'figure_memory', type: 'figure_memorize', category: '図形的記銘', question: '下の図形をよく見て、形を覚えてください。', guide: 'この図形の形をよく見て覚えてくださいね。', targetFigure: 'correct', buttonText: '覚えました', points: 0 },
+                { id: 'figure_recognition', type: 'figure_select', category: '図形認識', question: 'さっき覚えた図形と同じものはどれですか？', guide: 'さっきの図形と同じものはどれでしょう？', options: figureOptions, correctAnswer: 'correct', points: 2 },
+                { id: 'sentence_order', type: 'select', category: '構成能力', question: '正しい文章になるように並んでいるのはどれですか？', guide: '言葉を並べ替えて、正しい文章を選んでください。', options: selectedSentence.options, correctAnswer: selectedSentence.correct, points: 2 }
+            ];
+        };
+
+        // --- App State ---
+        let state = {
+            screen: 'welcome',
+            profile: { name: '', age: '', gender: '未選択', testDate: new Date().toISOString().split('T')[0] },
+            answers: {},
+            score: 0,
+            step: 0,
+            retryCount: 0,
+            questions: getQuestions(),
+            tempAnswer: '',
+            multiSelection: [],
+            sequencePhase: 'instruction',
+            displayDigit: null,
+            isTimeUp: false,
+            timerId: null,
+            adminData: [],
+            adminLoading: true,
+            isCopied: false
+        };
+
+        // --- Helper Rendering Functions ---
+        const renderDogGuide = (text) => `
+            <div class="flex flex-col items-center mb-6 animate-fade-in w-full">
+                <div class="relative z-10">
+                    <div class="w-20 h-20 bg-orange-100 rounded-full flex items-center justify-center border-4 border-white shadow-md">
+                        <i data-lucide="dog" class="w-12 h-12 text-orange-600"></i>
+                    </div>
+                </div>
+                <div class="mt-[-10px] pt-6 pb-4 px-6 bg-white border-2 border-orange-200 rounded-2xl shadow-sm relative max-w-lg w-full text-center">
+                    <p class="text-lg font-bold text-gray-800 leading-relaxed">${text}</p>
+                </div>
+            </div>
+        `;
+
+        const renderKeypad = (value, placeholder = "数字を入力") => {
+            const nums = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+            const numButtons = nums.map(n => `<button onclick="window.appHandlers.handleKeypadChange('${n}')" class="bg-white border-b-4 border-gray-200 active:border-b-0 active:translate-y-1 hover:bg-orange-50 text-2xl font-bold py-4 rounded-xl shadow-sm transition-all text-gray-800">${n}</button>`).join('');
+            
+            return `
+                <div class="max-w-xs mx-auto animate-fade-in">
+                    <div class="bg-gray-100 border-2 border-gray-300 rounded-xl p-4 mb-4 text-center h-20 flex items-center justify-center">
+                        <span class="text-4xl font-bold text-gray-800 tracking-widest min-h-[40px]">
+                            ${value ? value : `<span class="text-gray-400 text-2xl">${placeholder}</span>`}
+                        </span>
+                    </div>
+                    <div class="grid grid-cols-3 gap-3">
+                        ${numButtons}
+                        <button onclick="window.appHandlers.handleKeypadClear()" class="bg-red-50 border-b-4 border-red-200 active:border-b-0 active:translate-y-1 text-red-600 font-bold py-4 rounded-xl shadow-sm transition-all">C</button>
+                        <button onclick="window.appHandlers.handleKeypadChange('0')" class="bg-white border-b-4 border-gray-200 active:border-b-0 active:translate-y-1 hover:bg-orange-50 text-2xl font-bold py-4 rounded-xl shadow-sm transition-all text-gray-800">0</button>
+                        <button onclick="window.appHandlers.handleKeypadDelete()" class="bg-gray-100 border-b-4 border-gray-300 active:border-b-0 active:translate-y-1 text-gray-600 font-bold py-4 rounded-xl shadow-sm transition-all flex items-center justify-center"><i data-lucide="delete" class="w-6 h-6"></i></button>
+                    </div>
+                </div>
+            `;
+        };
+
+        // --- Action Handlers ---
+        window.appHandlers = {
+            setProfileField: (field, value) => {
+                state.profile[field] = value;
+                render();
+            },
+            startProfile: () => {
+                state.screen = 'profile';
+                render();
+            },
+            startTest: () => {
+                state.questions = getQuestions();
+                state.screen = 'test';
+                state.step = 0;
+                appHandlers.initStep();
+                render();
+            },
+            goAdmin: () => {
+                state.screen = 'admin';
+                state.adminLoading = true;
+                render();
+                fetchAdminData();
+            },
+            restart: () => {
+                state.screen = 'welcome';
+                state.profile = { name: '', age: '', gender: '未選択', testDate: new Date().toISOString().split('T')[0] };
+                state.answers = {};
+                state.score = 0;
+                state.step = 0;
+                state.retryCount = 0;
+                state.questions = getQuestions();
+                clearTimeout(state.timerId);
+                render();
+            },
+            initStep: () => {
+                window.scrollTo(0, 0);
+                state.tempAnswer = '';
+                state.multiSelection = [];
+                state.sequencePhase = 'instruction';
+                state.displayDigit = null;
+                state.isTimeUp = false;
+                
+                clearTimeout(state.timerId);
+                
+                // タイマーセット
+                state.timerId = setTimeout(() => {
+                    state.isTimeUp = true;
+                    render();
+                    setTimeout(() => {
+                        appHandlers.handleNextStep(null);
+                    }, 3000);
+                }, 30000);
+            },
+            setTempAnswer: (val) => {
+                state.tempAnswer = val;
+                render();
+            },
+            toggleSelection: (val) => {
+                if (state.multiSelection.includes(val)) {
+                    state.multiSelection = state.multiSelection.filter(v => v !== val);
+                } else {
+                    state.multiSelection.push(val);
+                }
+                render();
+            },
+            handleKeypadChange: (val) => {
+                if (state.tempAnswer.length < 5) state.tempAnswer += val;
+                render();
+            },
+            handleKeypadDelete: () => {
+                state.tempAnswer = state.tempAnswer.slice(0, -1);
+                render();
+            },
+            handleKeypadClear: () => {
+                state.tempAnswer = '';
+                render();
+            },
+            startSequence: () => {
+                state.sequencePhase = 'playing';
+                render();
+                let i = 0;
+                const seq = state.questions[state.step].sequence;
+                const playNext = () => {
+                    if (i < seq.length) {
+                        state.displayDigit = seq[i];
+                        render();
+                        setTimeout(() => {
+                            state.displayDigit = null;
+                            render();
+                            i++;
+                            setTimeout(playNext, 500);
+                        }, 1000);
+                    } else {
+                        state.sequencePhase = 'input';
+                        render();
+                    }
+                };
+                setTimeout(playNext, 500);
+            },
+            submitTest: () => {
+                const q = state.questions[state.step];
+                if (q.type === 'multi_select') {
+                    appHandlers.handleNextStep(state.multiSelection);
+                } else {
+                    appHandlers.handleNextStep(state.tempAnswer);
+                }
+            },
+            skipTest: () => {
+                appHandlers.handleNextStep(null);
+            },
+            handleNextStep: (answerValue) => {
+                clearTimeout(state.timerId); // クリア
+                const currentQ = state.questions[state.step];
+                
+                // 即時再生の再試行ロジック
+                if (currentQ.id === 'immediate_recall') {
+                    const correctSet = new Set(currentQ.correctAnswers);
+                    const selected = Array.isArray(answerValue) ? answerValue : [];
+                    const isPerfect = selected.length === currentQ.correctAnswers.length && selected.every(s => correctSet.has(s));
+
+                    if (!isPerfect && answerValue !== null) { // スキップ/時間切れの時は再試行しない
+                        if (state.retryCount < 1) {
+                            state.retryCount++;
+                            state.step--; // 覚える画面に戻る
+                            appHandlers.initStep();
+                            render();
+                            return;
+                        } else {
+                            state.retryCount = 0;
+                        }
+                    } else {
+                        state.retryCount = 0;
+                    }
+                }
+
+                state.answers[currentQ.id] = answerValue;
+
+                // 計算問題の動的ロジック
+                if (currentQ.id === 'calculation_1') {
+                    const userNum = parseInt(answerValue, 10);
+                    if (!isNaN(userNum)) {
+                        const nextTarget = userNum - 7;
+                        const nextQIndex = state.questions.findIndex(q => q.id === 'calculation_2');
+                        if (nextQIndex !== -1) state.questions[nextQIndex].correctAnswer = nextTarget;
+                    }
+                } else if (currentQ.id === 'calculation_2') {
+                    const userNum = parseInt(answerValue, 10);
+                    if (!isNaN(userNum)) {
+                        const nextTarget = userNum - 7;
+                        const nextQIndex = state.questions.findIndex(q => q.id === 'calculation_3');
+                        if (nextQIndex !== -1) state.questions[nextQIndex].correctAnswer = nextTarget;
+                    }
+                }
+
+                if (state.step < state.questions.length - 1) {
+                    state.step++;
+                    appHandlers.initStep();
+                    render();
+                } else {
+                    state.score = calculateTotalScore(state.answers);
+                    state.screen = 'result';
+                    render();
+                    saveDataToFirebase();
+                }
+            },
+            copyResult: () => {
+                const text = generateResultText();
+                const textArea = document.createElement("textarea");
+                textArea.value = text;
+                document.body.appendChild(textArea);
+                textArea.select();
+                try { 
+                    document.execCommand('copy'); 
+                    state.isCopied = true;
+                    render();
+                    setTimeout(() => { state.isCopied = false; render(); }, 3000);
+                } catch (err) { 
+                    alert('コピーに失敗しました'); 
+                }
+                document.body.removeChild(textArea);
+            },
+            downloadResultTxt: () => {
+                const text = generateResultText();
+                const blob = new Blob([text], { type: 'text/plain' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `認知機能チェック結果_${state.profile.name}_${state.profile.testDate}.txt`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            },
+            downloadCSV: () => {
+                const headers = ["日付", "氏名", "年齢", "性別", "総合スコア", "判定"];
+                // sort by date desc
+                const sortedData = [...state.adminData].sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
+                const rows = sortedData.map(item => [
+                    item.profile.testDate,
+                    item.profile.name,
+                    item.profile.age,
+                    item.profile.gender,
+                    item.score,
+                    getSeverity(item.score).level
+                ]);
+
+                const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.setAttribute('download', 'cognitive_test_data.csv');
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            }
+        };
+
+        const calculateTotalScore = (finalAnswers) => {
+            let currentScore = 0;
+            const q = state.questions;
+            if (String(finalAnswers.orientation_year) === String(q[0].correctAnswer)) currentScore += q[0].points;
+            if (String(finalAnswers.orientation_month) === String(q[1].correctAnswer)) currentScore += q[1].points;
+            if (finalAnswers.orientation_day_week === q[2].correctAnswer) currentScore += q[2].points;
+            
+            const immediateAnswers = finalAnswers.immediate_recall || [];
+            const correctImmediate = q[4].correctAnswers;
+            let immediatePoints = 0;
+            immediateAnswers.forEach(ans => { if (correctImmediate.includes(ans)) immediatePoints += 1; else immediatePoints -= 0.5; });
+            currentScore += Math.max(0, Math.floor(immediatePoints));
+
+            if (Number(finalAnswers.calculation_1) === q[5].correctAnswer) currentScore += q[5].points;
+            if (Number(finalAnswers.calculation_2) === q[6].correctAnswer) currentScore += q[6].points;
+            if (Number(finalAnswers.calculation_3) === q[7].correctAnswer) currentScore += q[7].points;
+            if (Number(finalAnswers.reverse_digits_3) === q[8].correctAnswer) currentScore += q[8].points;
+            if (Number(finalAnswers.reverse_digits_4) === q[9].correctAnswer) currentScore += q[9].points;
+            
+            const recallAnswers = finalAnswers.recall_words || [];
+            const correctRecalls = q[10].correctAnswers;
+            let recallPoints = 0;
+            recallAnswers.forEach(ans => { if (correctRecalls.includes(ans)) recallPoints += 2; else recallPoints -= 1; });
+            currentScore += Math.max(0, recallPoints);
+
+            if (finalAnswers.visual_recognition === q[11].correctAnswer) currentScore += q[11].points;
+            if (finalAnswers.logic_season === q[12].correctAnswer) currentScore += q[12].points;
+            if (finalAnswers.figure_recognition === q[13].correctAnswer) currentScore += q[13].points;
+            if (finalAnswers.sentence_order === q[14].correctAnswer) currentScore += q[14].points;
+
+            return Math.min(30, currentScore);
+        };
+
+        const generateResultText = () => {
+            let details = "";
+            state.questions.forEach((q, index) => {
+                if (q.type === 'info' || q.type === 'figure_memorize') return;
+                const ans = state.answers[q.id];
+                let displayAns = ans;
+                let scoreDetail = "";
+                let earnedPoints = 0;
+
+                if (q.category === '記銘（即時再生）') {
+                    const correctSet = new Set(q.correctAnswers);
+                    const selected = Array.isArray(ans) ? ans : [];
+                    selected.forEach(s => { if (correctSet.has(s)) earnedPoints += 1; else earnedPoints -= 0.5; });
+                } else if (q.category === '遅延再生') {
+                    const correctSet = new Set(q.correctAnswers);
+                    const selected = Array.isArray(ans) ? ans : [];
+                    selected.forEach(s => { if (correctSet.has(s)) earnedPoints += 2; else earnedPoints -= 1; });
+                } else {
+                    if (String(ans) === String(q.correctAnswer)) earnedPoints = q.points; else earnedPoints = 0;
+                }
+                
+                const actualEarned = Math.max(0, earnedPoints);
+                const lostPoints = q.points - actualEarned;
+
+                if (lostPoints === 0) scoreDetail = `(正解)`;
+                else {
+                    if (actualEarned > 0) scoreDetail = `(部分正解 -${lostPoints}点)`;
+                    else scoreDetail = `(不正解 -${q.points}点)`;
+                }
+
+                if (ans === null) {
+                    displayAns = "（時間切れ/未回答）";
+                    scoreDetail = `(未回答 -${q.points}点)`;
+                } else if (q.type === 'figure_select') {
+                    displayAns = ans === 'correct' ? '正解の図形' : '不正解の図形';
+                } else if (Array.isArray(ans)) {
+                    displayAns = ans.length > 0 ? ans.join(", ") : "選択なし";
+                } else if (!ans && ans !== 0) {
+                    displayAns = "未回答";
+                }
+                details += `${index + 1}. ${q.question}\n   回答: ${displayAns} ${scoreDetail}\n`;
+            });
+
+            return `【認知機能チェック結果】\n受診者: ${state.profile.name} 様 (${state.profile.age}歳 / ${state.profile.gender})\n実施日: ${state.profile.testDate}\n-------------------------\n【詳細回答履歴】\n${details}-------------------------\n総合点数: ${state.score} / 30点\n判定区分: ${getSeverity(state.score).level}\n-------------------------\n※この結果は医学的な診断ではありません。`.trim();
+        };
+
+        const fetchAdminData = async () => {
+            if (!auth || !auth.currentUser) {
+                state.adminLoading = false;
+                render();
+                return;
+            }
+            try {
+                // Order in JS to avoid index requirement issues
+                const querySnapshot = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'test_results'));
+                const items = [];
+                querySnapshot.forEach((doc) => {
+                    items.push({ id: doc.id, ...doc.data() });
+                });
+                state.adminData = items;
+            } catch (e) {
+                console.error("Error fetching data:", e);
+            } finally {
+                state.adminLoading = false;
+                render();
+            }
+        };
+
+        const saveDataToFirebase = async () => {
+            if(!db || !auth.currentUser) return;
+            try {
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'test_results'), {
+                    profile: state.profile,
+                    score: state.score,
+                    answers: state.answers,
+                    questions: state.questions.map(q => ({id: q.id, text: q.question})),
+                    timestamp: new Date().toISOString()
+                });
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            }
+        };
+
+        // --- Render Functions ---
+        const renderWelcome = () => `
+            <div class="flex flex-col items-center justify-center min-h-[60vh] text-center p-6 animate-fade-in relative">
+                ${renderDogGuide("こんにちは！簡単な脳の体操を一緒にやりましょう。")}
+                <div class="bg-yellow-50 border border-yellow-200 p-4 rounded-lg mb-8 max-w-md text-left w-full">
+                    <h3 class="flex items-center font-bold text-yellow-800 mb-2"><i data-lucide="alert-triangle" class="w-5 h-5 mr-2"></i>ご利用上の注意</h3>
+                    <p class="text-sm text-yellow-800">このアプリの結果は医学的な診断ではありません。あくまで目安としてご利用ください。結果にかかわらず、不安がある場合は専門医にご相談ください。</p>
+                </div>
+                <button onclick="window.appHandlers.startProfile()" class="bg-orange-500 hover:bg-orange-600 text-white font-bold py-4 px-12 rounded-full text-xl shadow-lg transition transform hover:scale-105">
+                    はじめる
+                </button>
+                <button onclick="window.appHandlers.goAdmin()" class="absolute bottom-0 right-0 m-4 text-xs text-gray-300 hover:text-gray-500">
+                    管理者メニュー
+                </button>
+            </div>
+        `;
+
+        const renderAdmin = () => {
+            let content = '';
+            if (state.adminLoading) {
+                content = '<p>読み込み中...</p>';
+            } else {
+                // Sort by date desc
+                const sorted = [...state.adminData].sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
+                const rows = sorted.map(item => `
+                    <tr class="hover:bg-gray-50">
+                        <td class="py-2 px-4 border-b">${item.profile.testDate}</td>
+                        <td class="py-2 px-4 border-b">${item.profile.name}</td>
+                        <td class="py-2 px-4 border-b">${item.profile.age}</td>
+                        <td class="py-2 px-4 border-b">${item.profile.gender}</td>
+                        <td class="py-2 px-4 border-b font-bold">${item.score}</td>
+                        <td class="py-2 px-4 border-b text-sm">${getSeverity(item.score).level}</td>
+                    </tr>
+                `).join('');
+
+                content = `
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full bg-white border border-gray-200">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="py-2 px-4 border-b text-left">日付</th>
+                                    <th class="py-2 px-4 border-b text-left">氏名</th>
+                                    <th class="py-2 px-4 border-b text-left">年齢</th>
+                                    <th class="py-2 px-4 border-b text-left">性別</th>
+                                    <th class="py-2 px-4 border-b text-left">スコア</th>
+                                    <th class="py-2 px-4 border-b text-left">判定</th>
+                                </tr>
+                            </thead>
+                            <tbody>${rows}</tbody>
+                        </table>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="max-w-4xl mx-auto p-6 bg-white min-h-screen animate-fade-in">
+                    <div class="flex justify-between items-center mb-6">
+                        <h2 class="text-2xl font-bold flex items-center"><i data-lucide="database" class="mr-2"></i> 検査データ一覧 (管理者用)</h2>
+                        <div class="space-x-2 flex">
+                            <button onclick="window.appHandlers.downloadCSV()" class="bg-green-600 text-white px-4 py-2 rounded shadow hover:bg-green-700 flex items-center"><i data-lucide="download" class="w-4 h-4 mr-1"></i> CSV出力</button>
+                            <button onclick="window.appHandlers.restart()" class="bg-gray-200 text-gray-700 px-4 py-2 rounded shadow hover:bg-gray-300">戻る</button>
+                        </div>
+                    </div>
+                    ${content}
+                </div>
+            `;
+        };
+
+        const renderProfile = () => {
+            const getCls = (val) => {
+                const isEmpty = !val || val === '未選択';
+                return `w-full p-4 border rounded-lg text-lg focus:ring-2 focus:ring-orange-500 outline-none ${isEmpty ? 'border-red-300 bg-red-50' : 'border-gray-300'}`;
+            };
+            return `
+                <div class="max-w-md mx-auto p-6 bg-white rounded-xl shadow-sm border border-gray-100 animate-fade-in">
+                    ${renderDogGuide("あなたのことを教えてください。")}
+                    <div class="space-y-6">
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-2">お名前</label>
+                            <input type="text" value="${state.profile.name}" oninput="window.appHandlers.setProfileField('name', this.value)" class="${getCls(state.profile.name)}" placeholder="例：山田 太郎" />
+                        </div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-gray-700 font-bold mb-2">年齢</label>
+                                <input type="number" value="${state.profile.age}" oninput="window.appHandlers.setProfileField('age', this.value)" class="${getCls(state.profile.age)}" placeholder="歳" />
+                            </div>
+                            <div>
+                                <label class="block text-gray-700 font-bold mb-2">性別</label>
+                                <select onchange="window.appHandlers.setProfileField('gender', this.value)" class="${getCls(state.profile.gender)}">
+                                    <option value="未選択" ${state.profile.gender === '未選択' ? 'selected' : ''}>選択...</option>
+                                    <option value="男性" ${state.profile.gender === '男性' ? 'selected' : ''}>男性</option>
+                                    <option value="女性" ${state.profile.gender === '女性' ? 'selected' : ''}>女性</option>
+                                    <option value="その他" ${state.profile.gender === 'その他' ? 'selected' : ''}>その他</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-gray-700 font-bold mb-2">実施日</label>
+                            <input type="date" value="${state.profile.testDate}" readonly class="w-full p-4 bg-gray-100 border border-gray-300 rounded-lg text-lg text-gray-500" />
+                        </div>
+                        <button onclick="window.appHandlers.startTest()" class="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-4 rounded-lg text-xl mt-4 shadow-md transition">
+                            次へ進む
+                        </button>
+                    </div>
+                </div>
+            `;
+        };
+
+        const renderTest = () => {
+            const q = state.questions[state.step];
+            let guideText = q.guide || q.question;
+            
+            // 修正箇所：再試行時に「覚える画面」で案内メッセージを変える
+            if (q.id === 'registration' && state.retryCount > 0) {
+                guideText = "もう一度、しっかり覚えてみましょう！声に出すと覚えやすいですよ。";
+            }
+
+            const isNextDisabled = () => {
+                if (q.type === 'memory_sequence' && state.sequencePhase !== 'input') return true;
+                if (q.type === 'info' || q.type === 'figure_memorize') return false;
+                if (q.type === 'multi_select') return state.multiSelection.length === 0;
+                return state.tempAnswer === '';
+            };
+
+            let questionContent = '';
+
+            if (q.type === 'memory_sequence') {
+                let seqContent = '';
+                if (state.sequencePhase === 'instruction') {
+                    seqContent = `
+                        <div class="animate-fade-in">
+                            <h2 class="text-xl font-bold text-gray-800 mb-6 whitespace-pre-line leading-relaxed">${q.description}</h2>
+                            <button onclick="window.appHandlers.startSequence()" class="flex items-center justify-center mx-auto bg-orange-500 hover:bg-orange-600 text-white font-bold py-4 px-10 rounded-full text-xl shadow-lg transition transform hover:scale-105"><i data-lucide="play" class="mr-2 fill-current"></i> スタート</button>
+                        </div>
+                    `;
+                } else if (state.sequencePhase === 'playing') {
+                    seqContent = `
+                        <div class="flex items-center justify-center h-40">
+                            ${state.displayDigit !== null ? `<span class="text-9xl font-bold text-gray-900 animate-bounce-short">${state.displayDigit}</span>` : `<span class="text-gray-300">...</span>`}
+                        </div>
+                    `;
+                } else {
+                    seqContent = `
+                        <div class="animate-fade-in w-full">
+                            <h3 class="text-xl font-bold text-gray-800 mb-6">逆の順番で入力してください</h3>
+                            ${renderKeypad(state.tempAnswer, "逆順で入力")}
+                        </div>
+                    `;
+                }
+                questionContent = `<div class="text-center min-h-[250px] flex flex-col items-center justify-center">${seqContent}</div>`;
+            
+            } else if (q.type === 'figure_memorize') {
+                questionContent = `
+                    <div class="flex flex-col items-center py-4 animate-fade-in">
+                        <h2 class="text-2xl font-bold text-gray-800 mb-8">${q.question}</h2>
+                        <div class="bg-gray-50 border-2 border-gray-200 p-8 rounded-xl mb-6">
+                            ${getPentagonsSVG(q.targetFigure, "w-64 h-40")}
+                        </div>
+                        <p class="text-gray-600">この形をしっかり覚えてください。</p>
+                    </div>
+                `;
+            } else if (q.type === 'figure_select') {
+                const opts = q.options.map(opt => `
+                    <button onclick="window.appHandlers.setTempAnswer('${opt.label}')" class="flex items-center justify-center p-6 rounded-xl border-2 transition-all h-40 ${state.tempAnswer === opt.label ? 'border-orange-500 bg-orange-50 ring-2 ring-orange-200' : 'border-gray-200 hover:border-orange-300'}">
+                        ${getPentagonsSVG(opt.label, "w-full h-full")}
+                    </button>
+                `).join('');
+                questionContent = `
+                    <div class="animate-fade-in">
+                        <h2 class="text-2xl font-bold text-gray-800 mb-8">${q.question}</h2>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">${opts}</div>
+                    </div>
+                `;
+            } else {
+                let inner = '';
+                if (q.question) inner += `<h2 class="text-xl md:text-2xl font-bold text-gray-800 mb-6 leading-relaxed">${q.question}</h2>`;
+                
+                if (q.type === 'select') {
+                    const opts = q.options.map(opt => `
+                        <button onclick="window.appHandlers.setTempAnswer('${opt}')" class="p-4 rounded-xl text-xl font-medium border-2 transition-all text-left ${state.tempAnswer === opt ? 'border-orange-500 bg-orange-50 text-orange-900' : 'border-gray-200 hover:border-orange-300 text-gray-700'}">${opt}</button>
+                    `).join('');
+                    inner += `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${opts}</div>`;
+                } else if (q.type === 'keypad' || q.type === 'input_num') {
+                    inner += renderKeypad(state.tempAnswer);
+                } else if (q.type === 'info') {
+                    const words = q.content.map(w => `<div class="bg-green-100 text-green-800 text-2xl font-bold py-6 px-8 rounded-xl shadow-sm border border-green-200">${w}</div>`).join('');
+                    inner += `<div class="flex flex-col items-center py-4"><div class="flex flex-wrap justify-center gap-4 mb-6">${words}</div></div>`;
+                } else if (q.type === 'multi_select') {
+                    const opts = q.options.map(opt => `
+                        <button onclick="window.appHandlers.toggleSelection('${opt}')" class="p-4 rounded-xl text-lg font-medium border-2 transition-all ${state.multiSelection.includes(opt) ? 'border-orange-500 bg-orange-500 text-white shadow-md' : 'border-gray-200 hover:bg-orange-50 text-gray-700'}">${opt}</button>
+                    `).join('');
+                    inner += `<div class="grid grid-cols-2 md:grid-cols-3 gap-4">${opts}</div>`;
+                } else if (q.type === 'visual_select') {
+                    const opts = q.options.map(opt => `
+                        <button onclick="window.appHandlers.setTempAnswer('${opt.label}')" class="flex flex-col items-center justify-center p-6 rounded-xl border-2 transition-all ${state.tempAnswer === opt.label ? 'border-orange-500 bg-orange-50' : 'border-gray-200 hover:border-orange-300'}">
+                            <span class="text-4xl mb-2">${opt.icon}</span>
+                            <span class="text-xl font-bold text-gray-700">${opt.label}</span>
+                        </button>
+                    `).join('');
+                    inner += `<div class="grid grid-cols-2 gap-4">${opts}</div>`;
+                }
+                questionContent = inner;
+            }
+
+            let actionsArea = '';
+            if (!(q.type === 'memory_sequence' && state.sequencePhase !== 'input')) {
+                let skipBtn = '';
+                if (q.type !== 'info' && q.type !== 'figure_memorize') {
+                    skipBtn = `<button onclick="window.appHandlers.skipTest()" class="text-gray-500 hover:text-gray-700 font-medium py-3 px-6 rounded-xl hover:bg-gray-100 transition flex items-center w-full md:w-auto justify-center"><i data-lucide="help-circle" class="w-5 h-5 mr-1"></i>わからない (スキップ)</button>`;
+                } else {
+                    skipBtn = `<div></div>`;
+                }
+                
+                const nextDisabled = isNextDisabled() ? 'bg-gray-300 text-gray-500 cursor-not-allowed pointer-events-none' : 'bg-orange-500 hover:bg-orange-600 text-white transform hover:scale-105 cursor-pointer';
+                
+                actionsArea = `
+                    <div class="mt-8 flex flex-col-reverse md:flex-row justify-between items-center gap-4">
+                        ${skipBtn}
+                        <button onclick="window.appHandlers.submitTest()" class="flex items-center justify-center w-full md:w-auto text-xl font-bold py-4 px-10 rounded-full transition shadow-lg ${nextDisabled}">
+                            ${q.buttonText || '次へ'}
+                            <i data-lucide="chevron-right" class="ml-2 w-6 h-6"></i>
+                        </button>
+                    </div>
+                `;
+            }
+
+            let timeUpOverlay = '';
+            if (state.isTimeUp) {
+                timeUpOverlay = `
+                    <div class="fixed inset-0 bg-black/60 flex items-center justify-center z-50 animate-fade-in backdrop-blur-sm">
+                        <div class="bg-white p-8 rounded-2xl shadow-2xl text-center max-w-sm mx-4 border-4 border-orange-500">
+                            <div class="w-20 h-20 bg-orange-100 rounded-full flex items-center justify-center mx-auto mb-4 animate-bounce">
+                                <i data-lucide="clock" class="w-10 h-10 text-orange-600"></i>
+                            </div>
+                            <h3 class="text-2xl font-bold text-gray-800 mb-2">時間になりました</h3>
+                            <p class="text-gray-600 text-lg">次の問題へ進みます。</p>
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="max-w-2xl mx-auto relative min-h-screen">
+                    ${timeUpOverlay}
+                    <div class="w-full bg-gray-200 rounded-full h-3 mb-8">
+                        <div class="bg-orange-500 h-3 rounded-full transition-all duration-500" style="width: ${((state.step) / state.questions.length) * 100}%"></div>
+                    </div>
+                    <div class="bg-white rounded-2xl shadow-lg border border-gray-100 p-6 md:p-10 min-h-[400px] flex flex-col justify-between">
+                        <div>
+                            <span class="inline-block bg-blue-100 text-blue-800 text-sm font-bold px-3 py-1 rounded-full mb-4">${q.category}</span>
+                            ${renderDogGuide(guideText)}
+                            ${questionContent}
+                        </div>
+                        ${actionsArea}
+                    </div>
+                </div>
+            `;
+        };
+
+        const renderResult = () => {
+            const severity = getSeverity(state.score);
+            return `
+                <div class="max-w-3xl mx-auto animate-fade-in w-full">
+                    <div class="bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden mb-8">
+                        <div class="bg-orange-500 p-6 text-white text-center">
+                            ${renderDogGuide("お疲れ様でした！結果が出ましたよ。")}
+                            <h2 class="text-2xl font-bold mb-1">認知機能チェック結果レポート</h2>
+                            <p class="opacity-90">発行日: ${new Date().toLocaleDateString('ja-JP')}</p>
+                        </div>
+                        <div class="p-8">
+                            <div class="flex flex-col md:flex-row justify-between mb-8 border-b pb-6">
+                                <div><p class="text-gray-500 text-sm mb-1">受診者氏名</p><p class="text-2xl font-bold text-gray-800">${state.profile.name}</p></div>
+                                <div class="mt-4 md:mt-0"><p class="text-gray-500 text-sm mb-1">年齢 / 性別</p><p class="text-xl text-gray-800">${state.profile.age}歳 / ${state.profile.gender}</p></div>
+                            </div>
+                            <div class="flex flex-col items-center justify-center mb-10 bg-gray-50 rounded-xl p-8 border border-gray-100">
+                                <p class="text-gray-500 font-bold mb-2">総合スコア (30点満点)</p>
+                                <div class="text-6xl font-bold text-gray-900 mb-4">${state.score}<span class="text-2xl text-gray-400">/30</span></div>
+                            </div>
+                            <div class="mb-8">
+                                <h3 class="font-bold text-gray-700 mb-2 flex items-center"><i data-lucide="check-circle" class="w-5 h-5 mr-2 text-orange-500"></i>結果の解釈</h3>
+                                <p class="text-gray-700 leading-relaxed bg-orange-50 p-4 rounded-lg border border-orange-100">${severity.desc}</p>
+                            </div>
+                            <div class="text-sm text-gray-500 border-t pt-4 mt-8"><p class="font-bold mb-1 text-red-500">免責事項</p><p>本アプリによる検査結果は、認知症の医学的診断ではありません。</p></div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <button onclick="window.appHandlers.downloadResultTxt()" class="flex flex-col items-center justify-center bg-teal-600 hover:bg-teal-700 text-white font-bold py-3 px-4 rounded-xl shadow transition h-full min-h-[60px]">
+                            <i data-lucide="download" class="mb-1"></i><span class="text-sm">ファイル保存</span><span class="text-[10px] font-normal">(.txt形式)</span>
+                        </button>
+                        <button onclick="window.appHandlers.copyResult()" class="flex flex-col items-center justify-center font-bold py-3 px-4 rounded-xl shadow transition h-full min-h-[60px] ${state.isCopied ? 'bg-green-600 hover:bg-green-700 text-white' : 'bg-blue-600 hover:bg-blue-700 text-white'}">
+                            ${state.isCopied ? '<i data-lucide="check" class="mb-1"></i><span class="text-sm">コピー完了</span>' : '<i data-lucide="copy" class="mb-1"></i><span class="text-sm">結果をコピー</span>'}
+                        </button>
+                        <button onclick="window.appHandlers.restart()" class="flex flex-col items-center justify-center bg-white border-2 border-gray-300 hover:bg-gray-50 text-gray-700 font-bold py-3 px-4 rounded-xl shadow-sm transition h-full min-h-[60px]">
+                            <i data-lucide="rotate-ccw" class="mb-1"></i><span class="text-sm">最初に戻る</span>
+                        </button>
+                    </div>
+                </div>
+            `;
+        };
+
+        const render = () => {
+            const appDiv = document.getElementById('app');
+            const headerName = document.getElementById('header-profile-name');
+            
+            if (state.screen !== 'welcome' && state.profile.name) {
+                headerName.innerText = `${state.profile.name} 様`;
+            } else {
+                headerName.innerText = '';
+            }
+
+            if (state.screen === 'welcome') {
+                appDiv.innerHTML = renderWelcome();
+            } else if (state.screen === 'profile') {
+                appDiv.innerHTML = renderProfile();
+            } else if (state.screen === 'test') {
+                appDiv.innerHTML = renderTest();
+            } else if (state.screen === 'result') {
+                appDiv.innerHTML = renderResult();
+            } else if (state.screen === 'admin') {
+                appDiv.innerHTML = renderAdmin();
+            }
+
+            // アイコンの再描画
+            lucide.createIcons();
+        };
+
+        // Firebase Auth Init
+        if (auth) {
+            onAuthStateChanged(auth, (user) => {
+                state.user = user;
+            });
+            const initAuth = async () => {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            };
+            initAuth();
+        }
+
+        // 初期描画
+        render();
+
+    </script>
+</body>
+</html>
